@@ -76,7 +76,7 @@ Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> in your br
   `127.0.0.1:` bind: noVNC has no password unless you pass
   `-e VNC_PASSWORD=...`. Change the screen size with
   `-e SCREEN_GEOMETRY=1600x900x24`. `--init` reaps the background processes.
-- **Raw VNC (optional):** add `-e VNC_EXPOSE=1 -p 127.0.0.1:5900:5900` and
+- **Raw VNC (optional):** add `-e VNC_EXPOSE=1 -e VNC_PASSWORD=... -p 127.0.0.1:5900:5900` (it refuses to start without a password) and
   point a desktop VNC viewer at `localhost:5900`.
 - **Host X display instead:** `-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix`
   skips noVNC (it only starts when `DISPLAY` is unset), as does `-e Z1R_NOVNC=0`.

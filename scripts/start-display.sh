@@ -29,6 +29,11 @@ fi
 # Window manager so WinForms dialogs get focus and decorations.
 openbox >/tmp/openbox.log 2>&1 &
 
+if [[ "${VNC_EXPOSE:-0}" == "1" && -z "${VNC_PASSWORD:-}" ]]; then
+  echo "ERROR: VNC_EXPOSE=1 requires VNC_PASSWORD to be set." >&2
+  exit 1
+fi
+
 vnc_auth=(-nopw)
 if [[ -n "${VNC_PASSWORD:-}" ]]; then
   mkdir -p "${HOME}/.vnc"
