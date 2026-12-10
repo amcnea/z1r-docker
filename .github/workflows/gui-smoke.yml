@@ -1,0 +1,130 @@
+name: gui-smoke
+# Runtime test of the browser display (noVNC :6080), the Z1R window on the X
+# display, and settings persistence across container restarts (named volume).
+# Test-only: tools (x11-utils, xdotool, imagemagick) are installed inside the
+# running CI container, never in the Dockerfile. No ROMs are used.
+on:
+  push:
+    branches: ['lens/**']
+  workflow_dispatch:
+jobs:
+  gui-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: z1r:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Runtime GUI + persistence test
+        run: |
+          set +e
+          mkdir -p out roms
+          sudo chown 1000:1000 roms
+          RES=out/results.txt
+          : > "$RES"
+          rec() { echo "$*" | tee -a "$RES"; }
+          SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
+
+          start() {
+            docker run -d --name z1r -p 127.0.0.1:6080:6080 \
+              -v z1r-settings:"$SD" -v "$PWD/roms":/roms z1r:ci
+          }
+          wait_novnc() {
+            for i in $(seq 1 60); do
+              if curl -fsS http://127.0.0.1:6080/vnc.html -o out/vnc-$1.html; then
+                rec "[$1] noVNC /vnc.html answered after ~${i}s (HTTP 200)"; return 0
+              fi; sleep 1
+            done
+            rec "[$1] FAIL noVNC did not answer within 60s"; return 1
+          }
+          tools() {
+            docker exec -u root z1r bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/apt-$1.log 2>&1
+            rec "[$1] test tools install exit=$?"
+          }
+          find_window() {
+            for i in $(seq 1 90); do
+              docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-$1.txt 2>&1
+              # any client window other than root/openbox internals that looks like the app
+              if grep -qiE 'zelda|randomizer' out/xwininfo-$1.txt; then
+                rec "[$1] window found after ~$((i*2))s:"
+                grep -iE 'zelda|randomizer' out/xwininfo-$1.txt | tee -a "$RES"
+                return 0
+              fi; sleep 2
+            done
+            rec "[$1] FAIL no Zelda/Randomizer window within 180s"; return 1
+          }
+          shot() {
+            docker exec z1r bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' 
+            docker cp z1r:/tmp/shot.png out/shot-$1.png
+            rec "[$1] screenshot exit=$?"
+          }
+          dump() {
+            docker logs z1r > out/docker-logs-$1.txt 2>&1
+            for f in xvfb x11vnc novnc openbox; do docker cp z1r:/tmp/$f.log out/$f-$1.log 2>/dev/null; done
+            docker exec z1r ls -la "$SD" > out/settings-ls-$1.txt 2>&1
+            docker exec z1r ps aux > out/ps-$1.txt 2>&1
+            rec "[$1] settings dir:"; cat out/settings-ls-$1.txt | tee -a "$RES"
+          }
+
+          docker volume create z1r-settings
+          # ---------- run 1 ----------
+          start; rec "run1 start exit=$?"
+          wait_novnc run1
+          tools run1
+          find_window run1; W1=$?
+          sleep 15   # let the UI finish painting
+          docker exec z1r bash -c 'DISPLAY=:0 xdotool search --name "." getwindowname %@' > out/xdotool-names-run1.txt 2>&1
+          docker exec z1r pgrep -a -f ZeldaRandomizer > out/proc-run1.txt 2>&1
+          shot run1
+          dump run1
+          docker exec z1r bash -c "echo persist-marker-\$(date +%s) > '$SD/lens-marker.txt'; cat '$SD/lens-marker.txt'" | tee out/marker.txt
+          rec "marker written: $(cat out/marker.txt)"
+          # graceful close: ask the window to close, then stop the container (SIGTERM via tini)
+          docker exec z1r bash -c 'DISPLAY=:0 xdotool search --name "Zelda" windowclose %@' > out/close-run1.txt 2>&1
+          sleep 5
+          docker exec z1r ls -la "$SD" > out/settings-ls-run1-afterclose.txt 2>&1
+          rec "[run1 after close attempt] settings dir:"; cat out/settings-ls-run1-afterclose.txt | tee -a "$RES"
+          docker stop -t 15 z1r; rec "run1 docker stop exit=$?"
+          docker logs z1r > out/docker-logs-run1-final.txt 2>&1
+          docker rm -f z1r
+          # volume contents seen from a throwaway root container (no app running)
+          docker run --rm -u root -v z1r-settings:/v --entrypoint ls z1r:ci -laR /v > out/volume-after-run1.txt 2>&1
+          rec "volume after run1:"; cat out/volume-after-run1.txt | tee -a "$RES"
+
+          # ---------- run 2: same volume ----------
+          start; rec "run2 start exit=$?"
+          wait_novnc run2
+          docker exec z1r cat "$SD/lens-marker.txt" > out/marker-run2.txt 2>&1
+          if diff -q out/marker.txt out/marker-run2.txt >/dev/null; then
+            rec "[run2] PERSIST OK marker identical: $(cat out/marker-run2.txt)"; P=0
+          else
+            rec "[run2] PERSIST FAIL marker: $(cat out/marker-run2.txt)"; P=1
+          fi
+          tools run2
+          find_window run2; W2=$?
+          sleep 15
+          shot run2
+          dump run2
+          docker rm -f z1r
+
+          rec "SUMMARY window_run1=$W1 window_run2=$W2 persist=$P (0=ok)"
+          [ "$W1" = 0 ] && [ "$W2" = 0 ] && [ "$P" = 0 ]
+      - name: Collect leftovers
+        if: always()
+        run: |
+          docker ps -a > out/docker-ps.txt 2>&1 || true
+          docker logs z1r > out/docker-logs-leftover.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-smoke-artifacts
+          path: out/
+          if-no-files-found: warn
