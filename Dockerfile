@@ -101,7 +101,7 @@ USER root
 # hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      x11vnc novnc python3-websockify websockify openbox \
+      x11vnc novnc websockify openbox tini \
  && ln -sf vnc.html /usr/share/novnc/index.html \
  && rm -rf /var/lib/apt/lists/*
 COPY --chown=root:root --chmod=0755 scripts/start-display.sh /usr/local/bin/start-display.sh
@@ -117,4 +117,5 @@ COPY --chown=root:root --chmod=0755 scripts/entrypoint.sh /usr/local/bin/entrypo
 ENV Z1R_EXE="C:\\Program Files\\Zelda Randomizer\\ZeldaRandomizer.exe"
 
 VOLUME ["/roms"]
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+# tini is PID 1: it reaps the Xvfb/x11vnc/websockify children and forwards signals.
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

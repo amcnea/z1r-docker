@@ -55,7 +55,7 @@ the randomized ROM **next to the input ROM**):
 mkdir -p roms && sudo chown 1000:1000 roms
 docker volume create z1r-settings
 
-docker run --rm -it --init \
+docker run --rm -it \
   -p 127.0.0.1:6080:6080 \
   -v "$PWD/roms:/roms" \
   -v z1r-settings:/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33 \
@@ -75,7 +75,7 @@ Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> in your br
   (Xvfb + openbox), x11vnc, and noVNC on port 6080. Keep the
   `127.0.0.1:` bind: noVNC has no password unless you pass
   `-e VNC_PASSWORD=...`. Change the screen size with
-  `-e SCREEN_GEOMETRY=1600x900x24`. `--init` reaps the background processes.
+  `-e SCREEN_GEOMETRY=1600x900x24`. The image runs `tini` as PID 1, so no `--init` is needed.
 - **Raw VNC (optional):** add `-e VNC_EXPOSE=1 -e VNC_PASSWORD=... -p 127.0.0.1:5900:5900` (it refuses to start without a password) and
   point a desktop VNC viewer at `localhost:5900`.
 - **Host X display instead:** `-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix`
