@@ -72,6 +72,8 @@ jobs:
           }
           dump() {
             docker logs z1r > out/docker-logs-$1.txt 2>&1
+            docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' z1r > out/state-$1.txt 2>&1
+            rec "[$1] container state: $(cat out/state-$1.txt)"
             for f in xvfb x11vnc novnc openbox; do docker cp z1r:/tmp/$f.log out/$f-$1.log 2>/dev/null; done
             docker exec z1r ls -la "$SD" > out/settings-ls-$1.txt 2>&1
             docker exec z1r ps aux > out/ps-$1.txt 2>&1
@@ -121,9 +123,40 @@ jobs:
 
           rec "SUMMARY window_run1=$W1 window_run2=$W2 persist=$P (0=ok)"
           [ "$W1" = 0 ] && [ "$W2" = 0 ] && [ "$P" = 0 ]
+      - name: Diagnostics (default container exits? run display + wine separately)
+        if: always()
+        run: |
+          set +e
+          mkdir -p out roms
+          SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
+          D=out/diag.txt
+          : > "$D"
+          docker volume create z1r-diag >/dev/null
+          # display stack via the real entrypoint, app NOT launched (explicit command keeps container alive)
+          docker run -d --name zdiag -p 127.0.0.1:6080:6080 -v z1r-diag:"$SD" -v "$PWD/roms":/roms z1r:ci sleep 3600
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:6080/vnc.html -o out/diag-vnc.html && { echo "diag: noVNC answered after ~${i}s (display stack only)" | tee -a "$D"; break; }; sleep 1; done
+          docker exec zdiag bash -c 'pgrep -a Xvfb; pgrep -a x11vnc; pgrep -a openbox; pgrep -af websockify' 2>&1 | tee -a "$D"
+          docker exec -u root zdiag bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/diag-apt.log 2>&1
+          echo "diag: tools install exit=$?" | tee -a "$D"
+          # launch the app by hand with wine errors visible
+          docker exec -d -e DISPLAY=:0 -e WINEDEBUG=err+all,fixme-all -w /roms zdiag bash -c 'wine "$Z1R_EXE" > /tmp/wine-app.log 2>&1; echo "wine exit=$?" >> /tmp/wine-app.log'
+          for i in $(seq 1 60); do
+            docker exec zdiag xwininfo -display :0 -root -tree > out/diag-xwininfo.txt 2>&1
+            grep -qiE 'zelda|randomizer' out/diag-xwininfo.txt && { echo "diag: window found after ~$((i*3))s" | tee -a "$D"; grep -iE 'zelda|randomizer' out/diag-xwininfo.txt | tee -a "$D"; break; }
+            docker exec zdiag grep -q 'wine exit=' /tmp/wine-app.log && { echo "diag: wine exited early" | tee -a "$D"; break; }
+            sleep 3
+          done
+          sleep 10
+          docker exec zdiag bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' && docker cp zdiag:/tmp/shot.png out/diag-shot.png
+          docker cp zdiag:/tmp/wine-app.log out/diag-wine-app.log
+          docker exec zdiag ls -la "$SD" > out/diag-settings-ls.txt 2>&1
+          docker exec zdiag ps aux > out/diag-ps.txt 2>&1
+          for f in xvfb x11vnc novnc openbox; do docker cp zdiag:/tmp/$f.log out/diag-$f.log 2>/dev/null; done
+          docker rm -f zdiag >/dev/null 2>&1
       - name: Collect leftovers
         if: always()
         run: |
+          mkdir -p out
           docker ps -a > out/docker-ps.txt 2>&1 || true
           docker logs z1r > out/docker-logs-leftover.txt 2>&1 || true
       - uses: actions/upload-artifact@v4
