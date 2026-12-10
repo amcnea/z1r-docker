@@ -1,0 +1,10 @@
+.git
+roms/
+*.nes
+*.NES
+*.fds
+*.zip
+*.7z
+*.exe
+*.msi
+settings/
