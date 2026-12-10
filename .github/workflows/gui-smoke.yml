@@ -36,9 +36,13 @@ jobs:
           : > "$RES"
           rec() { echo "$*" | tee -a "$RES"; }
           SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
+          # Baseline (image default WINEDLLOVERRIDES="mscoree,mshtml=") exits 53: mscoree.dll not found.
+          # Proposed fix under test: only suppress gecko, let winetricks' native .NET mscoree load.
+          EXTRA_ENV='-e WINEDLLOVERRIDES=mshtml='
+          rec "container env override under test: $EXTRA_ENV"
 
           start() {
-            docker run -d --name z1r -p 127.0.0.1:6080:6080 \
+            docker run -d --name z1r $EXTRA_ENV -p 127.0.0.1:6080:6080 \
               -v z1r-settings:"$SD" -v "$PWD/roms":/roms z1r:ci
           }
           wait_novnc() {
@@ -135,6 +139,7 @@ jobs:
           # display stack via the real entrypoint, app NOT launched (explicit command keeps container alive)
           docker run -d --name zdiag -p 127.0.0.1:6080:6080 -v z1r-diag:"$SD" -v "$PWD/roms":/roms z1r:ci sleep 3600
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:6080/vnc.html -o out/diag-vnc.html && { echo "diag: noVNC answered after ~${i}s (display stack only)" | tee -a "$D"; break; }; sleep 1; done
+          docker exec zdiag bash -c 'echo WINEDLLOVERRIDES=$WINEDLLOVERRIDES; ls -la "$WINEPREFIX/drive_c/windows/system32/mscoree.dll" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/" | head -20' 2>&1 | tee -a "$D"
           docker exec zdiag bash -c 'pgrep -a Xvfb; pgrep -a x11vnc; pgrep -a openbox; pgrep -af websockify' 2>&1 | tee -a "$D"
           docker exec -u root zdiag bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/diag-apt.log 2>&1
           echo "diag: tools install exit=$?" | tee -a "$D"
