@@ -20,12 +20,14 @@ fi
 # Starts Xvfb + openbox + x11vnc + noVNC (port 6080) unless DISPLAY is already
 # provided externally (e.g. -e DISPLAY + X11 socket mount) or Z1R_NOVNC=0.
 if [[ -z "${DISPLAY:-}" && "${Z1R_NOVNC:-1}" != "0" ]]; then
-  # shellcheck source=start-display.sh
+  # shellcheck source=scripts/start-display.sh
   source /usr/local/bin/start-display.sh
 fi
 # ===== END DISPLAY HOOK (Lens) ==============================================
 
-if [[ -z "${DISPLAY:-}" ]]; then
+# Only the default app launch needs a display; an explicit command
+# (e.g. `docker run ... bash`) may run headless.
+if [[ $# -eq 0 && -z "${DISPLAY:-}" ]]; then
   echo "ERROR: DISPLAY is not set and no display server was started." >&2
   echo "       Pass -e DISPLAY and mount /tmp/.X11-unix, or use the noVNC build." >&2
   exit 1
