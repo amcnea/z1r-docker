@@ -109,8 +109,9 @@ the plain `docker run` example.
 image is Debian trixie, whose glibc tries the `clone3` syscall first. Docker
 20.10.9 and older use a seccomp profile that answers `clone3` with EPERM
 instead of ENOSYS, so creating threads fails: `pthread_create failed:
-Operation not permitted`, "can't create thread", or Wine exiting right after
-start. This was fixed in Docker 20.10.10 ([moby#42681](https://github.com/moby/moby/pull/42681)).
+Operation not permitted`, "can't create thread", or, for this image, the
+container exiting 1 right after start with only `wine: could not exec
+wineserver` in `docker logs`. This was fixed in Docker 20.10.10 ([moby#42681](https://github.com/moby/moby/pull/42681)).
 Ubuntu backported the fix to focal's `docker.io` as `20.10.7-0ubuntu5~20.04.1`.
 
 1. **Upgrade first.** Update Docker and the host's `libseccomp2`. Newer
