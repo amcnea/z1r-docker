@@ -1,0 +1,11 @@
+# Never commit ROMs or installers
+roms/
+*.nes
+*.NES
+*.fds
+*.zip
+*.7z
+*.exe
+*.msi
+# Local state
+settings/

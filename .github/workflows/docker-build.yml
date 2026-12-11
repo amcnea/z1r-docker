@@ -1,0 +1,33 @@
+name: docker-build
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint Dockerfile
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image (installer fetched from official URL, not stored)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: z1r:ci
+      - name: Smoke test (app files present, no ROMs in image)
+        run: |
+          docker run --rm --entrypoint bash z1r:ci -c '
+            set -e
+            test -f "$WINEPREFIX/drive_c/Program Files/Zelda Randomizer/ZeldaRandomizer.exe"
+            test -w "$WINEPREFIX/drive_c/ProgramData/zeldaRandomizer33"
+            ! find / -xdev \( -iname "*.nes" -o -iname "*.fds" \) -print -quit | grep -q .
+          '
