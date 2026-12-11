@@ -1,6 +1,7 @@
 name: gui-smoke
 # Runtime test of the browser display (noVNC :6080), the Z1R window on the X
 # display, and settings persistence across container restarts (named volume).
+# Uses the image's REAL entrypoint (no command override, no wineserver -k).
 # Test-only: tools (x11-utils, xdotool, imagemagick) are installed inside the
 # running CI container, never in the Dockerfile. No ROMs are used.
 on:
@@ -27,7 +28,7 @@ jobs:
           push: false
           load: true
           tags: z1r:ci
-      - name: Runtime GUI + persistence test
+      - name: Runtime GUI + persistence test (real entrypoint)
         run: |
           set +e
           mkdir -p out roms
@@ -36,10 +37,11 @@ jobs:
           : > "$RES"
           rec() { echo "$*" | tee -a "$RES"; }
           SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
-          rec "container env override under test: $EXTRA_ENV"
 
           start() {
-            docker run -d --name z1r -e WINEDEBUG=err+all,+mscoree -p 127.0.0.1:6080:6080 \
+            docker rm -f z1r >/dev/null 2>&1
+            # real entrypoint: no command after the image name
+            docker run -d --name z1r -e WINEDEBUG=err+all -p 127.0.0.1:6080:6080 \
               -v z1r-settings:"$SD" -v "$PWD/roms":/roms z1r:ci
           }
           wait_novnc() {
@@ -50,6 +52,7 @@ jobs:
             done
             rec "[$1] FAIL noVNC did not answer within 60s"; return 1
           }
+          running() { [ "$(docker inspect -f '{{.State.Running}}' z1r 2>/dev/null)" = true ]; }
           tools() {
             docker exec -u root z1r bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/apt-$1.log 2>&1
             rec "[$1] test tools install exit=$?"
@@ -57,176 +60,89 @@ jobs:
           find_window() {
             for i in $(seq 1 90); do
               docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-$1.txt 2>&1
-              # any client window other than root/openbox internals that looks like the app
-              if grep -qiE 'zelda|randomizer' out/xwininfo-$1.txt; then
+              if grep -qE 'Zelda Randomizer' out/xwininfo-$1.txt; then
                 rec "[$1] window found after ~$((i*2))s:"
-                grep -iE 'zelda|randomizer' out/xwininfo-$1.txt | tee -a "$RES"
+                grep -E 'Zelda Randomizer' out/xwininfo-$1.txt | tee -a "$RES"
                 return 0
-              fi; sleep 2
+              fi
+              if ! running; then rec "[$1] container exited while waiting for window"; docker exec z1r true 2>/dev/null; return 1; fi
+              sleep 2
             done
-            rec "[$1] FAIL no Zelda/Randomizer window within 180s"; return 1
+            rec "[$1] FAIL no Z1R window within 180s"; return 1
           }
           shot() {
-            docker exec z1r bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' 
+            docker exec z1r bash -c 'DISPLAY=:0 import -window root /tmp/shot.png'
             docker cp z1r:/tmp/shot.png out/shot-$1.png
             rec "[$1] screenshot exit=$?"
           }
-          dump() {
-            docker logs z1r > out/docker-logs-$1.txt 2>&1
-            docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' z1r > out/state-$1.txt 2>&1
+          state() {
+            docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' z1r > out/state-$1.txt 2>&1
             rec "[$1] container state: $(cat out/state-$1.txt)"
-            for f in xvfb x11vnc novnc openbox; do docker cp z1r:/tmp/$f.log out/$f-$1.log 2>/dev/null; done
-            docker exec z1r ls -la "$SD" > out/settings-ls-$1.txt 2>&1
-            docker exec z1r ps aux > out/ps-$1.txt 2>&1
-            rec "[$1] settings dir:"; cat out/settings-ls-$1.txt | tee -a "$RES"
+          }
+          lsdir() { # label
+            docker exec z1r ls -laR "$SD" > "out/settings-ls-$1.txt" 2>&1
+            rec "[$1] settings dir:"; cat "out/settings-ls-$1.txt" | tee -a "$RES"
+            docker exec z1r bash -c "find '$SD' -type f -exec sh -c 'echo == \$1; head -c 4000 \"\$1\"; echo' _ {} \;" > "out/settings-contents-$1.txt" 2>&1
           }
 
-          docker volume create z1r-settings
-          # ---------- run 1 ----------
-          start; rec "run1 start exit=$?"
-          wait_novnc run1
+          docker volume rm -f z1r-settings >/dev/null 2>&1
+          docker volume create z1r-settings >/dev/null
+
+          # ---------- container 1 ----------
+          start; rec "run1 start exit=$? (real entrypoint)"
+          N1=1; wait_novnc run1 || N1=0
           tools run1
           find_window run1; W1=$?
-          sleep 15   # let the UI finish painting
-          docker exec z1r bash -c 'DISPLAY=:0 xdotool search --name "." getwindowname %@' > out/xdotool-names-run1.txt 2>&1
-          docker exec z1r pgrep -a -f ZeldaRandomizer > out/proc-run1.txt 2>&1
+          sleep 15
+          docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-run1.txt 2>&1
           shot run1
-          dump run1
-          docker exec z1r bash -c "echo persist-marker-\$(date +%s) > '$SD/lens-marker.txt'; cat '$SD/lens-marker.txt'" | tee out/marker.txt
-          rec "marker written: $(cat out/marker.txt)"
-          # graceful close: ask the window to close, then stop the container (SIGTERM via tini)
-          docker exec z1r bash -c 'DISPLAY=:0 xdotool search --name "Zelda" windowclose %@' > out/close-run1.txt 2>&1
-          sleep 5
-          docker exec z1r ls -la "$SD" > out/settings-ls-run1-afterclose.txt 2>&1
-          rec "[run1 after close attempt] settings dir:"; cat out/settings-ls-run1-afterclose.txt | tee -a "$RES"
-          docker stop -t 15 z1r; rec "run1 docker stop exit=$?"
-          docker logs z1r > out/docker-logs-run1-final.txt 2>&1
-          docker rm -f z1r
-          # volume contents seen from a throwaway root container (no app running)
+          docker exec z1r pgrep -a -f ZeldaRandomizer > out/proc-run1.txt 2>&1
+          lsdir run1-before-close
+          # graceful close of the app window
+          docker exec z1r bash -c 'export DISPLAY=:0; for w in $(xdotool search --name "Zelda Randomizer"); do echo "closing $w"; xdotool windowclose "$w"; done' > out/close-run1.txt 2>&1
+          rec "[run1] close attempt: $(tr '\n' ' ' < out/close-run1.txt)"
+          for i in $(seq 1 20); do
+            docker exec z1r pgrep -f ZeldaRandomizer >/dev/null 2>&1 || { rec "[run1] Z1R process exited ~${i}s after close"; break; }
+            running || { rec "[run1] container exited ~${i}s after close"; break; }
+            sleep 1
+          done
+          if docker exec z1r pgrep -f ZeldaRandomizer >/dev/null 2>&1; then rec "[run1] Z1R still running 20s after close; docker stop will follow"; fi
+          lsdir run1-after-close
+          docker stop -t 20 z1r >/dev/null; rec "run1 docker stop done"
+          state run1
+          docker logs z1r > out/docker-logs-run1.txt 2>&1
+          docker rm -f z1r >/dev/null
           docker run --rm -u root -v z1r-settings:/v --entrypoint ls z1r:ci -laR /v > out/volume-after-run1.txt 2>&1
           rec "volume after run1:"; cat out/volume-after-run1.txt | tee -a "$RES"
+          docker run --rm -u root -v z1r-settings:/v --entrypoint bash z1r:ci -c "find /v -type f -exec sh -c 'echo == \$1; head -c 4000 \"\$1\"; echo' _ {} \;" > out/volume-after-run1-contents.txt 2>&1
 
-          # ---------- run 2: same volume ----------
-          start; rec "run2 start exit=$?"
-          wait_novnc run2
-          docker exec z1r cat "$SD/lens-marker.txt" > out/marker-run2.txt 2>&1
-          if diff -q out/marker.txt out/marker-run2.txt >/dev/null; then
-            rec "[run2] PERSIST OK marker identical: $(cat out/marker-run2.txt)"; P=0
+          # ---------- container 2: same volume ----------
+          start; rec "run2 start exit=$? (real entrypoint, same volume)"
+          N2=1; wait_novnc run2 || N2=0
+          lsdir run2-at-start
+          if docker exec z1r test -f "$SD/randomizerSettingsBeta36.txt"; then
+            rec "[run2] PERSIST OK: randomizerSettingsBeta36.txt present at start"; P=0
+          elif [ "$(docker exec z1r bash -c "find '$SD' -type f | wc -l")" -gt 0 ]; then
+            rec "[run2] randomizerSettingsBeta36.txt absent, but other files present (see listing)"; P=1
           else
-            rec "[run2] PERSIST FAIL marker: $(cat out/marker-run2.txt)"; P=1
+            rec "[run2] PERSIST: no settings file present at start"; P=1
           fi
           tools run2
           find_window run2; W2=$?
           sleep 15
+          docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-run2.txt 2>&1
           shot run2
-          dump run2
-          docker rm -f z1r
+          # close gracefully too, to see if run2 rewrites settings
+          docker exec z1r bash -c 'export DISPLAY=:0; for w in $(xdotool search --name "Zelda Randomizer"); do xdotool windowclose "$w"; done' > out/close-run2.txt 2>&1
+          for i in $(seq 1 20); do docker exec z1r pgrep -f ZeldaRandomizer >/dev/null 2>&1 || break; running || break; sleep 1; done
+          lsdir run2-after-close
+          docker stop -t 20 z1r >/dev/null
+          state run2
+          docker logs z1r > out/docker-logs-run2.txt 2>&1
+          docker rm -f z1r >/dev/null
 
-          rec "SUMMARY window_run1=$W1 window_run2=$W2 persist=$P (0=ok)"
-          [ "$W1" = 0 ] && [ "$W2" = 0 ] && [ "$P" = 0 ]
-      - name: Diagnostics (default container exits? run display + wine separately)
-        if: always()
-        run: |
-          set +e
-          mkdir -p out roms
-          SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
-          D=out/diag.txt
-          : > "$D"
-          docker volume create z1r-diag >/dev/null
-          # display stack via the real entrypoint, app NOT launched (explicit command keeps container alive)
-          docker run -d --name zdiag -p 127.0.0.1:6080:6080 -v z1r-diag:"$SD" -v "$PWD/roms":/roms z1r:ci sleep 3600
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:6080/vnc.html -o out/diag-vnc.html && { echo "diag: noVNC answered after ~${i}s (display stack only)" | tee -a "$D"; break; }; sleep 1; done
-          docker exec zdiag bash -c 'echo WINEDLLOVERRIDES=$WINEDLLOVERRIDES; ls -la "$WINEPREFIX/drive_c/windows/system32/mscoree.dll" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/" | head -20' 2>&1 | tee -a "$D"
-          docker exec zdiag bash -c 'pgrep -a Xvfb; pgrep -a x11vnc; pgrep -a openbox; pgrep -af websockify' 2>&1 | tee -a "$D"
-          docker exec -u root zdiag bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/diag-apt.log 2>&1
-          echo "diag: tools install exit=$?" | tee -a "$D"
-          # launch the app by hand with wine errors visible
-          docker exec -d -e DISPLAY=:0 -e WINEDEBUG=err+all,+mscoree -w /roms zdiag bash -c 'wine "$Z1R_EXE" > /tmp/wine-app.log 2>&1; echo "wine exit=$?" >> /tmp/wine-app.log'
-          for i in $(seq 1 60); do
-            docker exec zdiag xwininfo -display :0 -root -tree > out/diag-xwininfo.txt 2>&1
-            grep -qiE 'zelda|randomizer' out/diag-xwininfo.txt && { echo "diag: window found after ~$((i*3))s" | tee -a "$D"; grep -iE 'zelda|randomizer' out/diag-xwininfo.txt | tee -a "$D"; break; }
-            docker exec zdiag grep -q 'wine exit=' /tmp/wine-app.log && { echo "diag: wine exited early" | tee -a "$D"; break; }
-            sleep 3
-          done
-          sleep 10
-          docker exec zdiag bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' && docker cp zdiag:/tmp/shot.png out/diag-shot.png
-          docker cp zdiag:/tmp/wine-app.log out/diag-wine-app.log
-          # ---- driver probe (test-only): Wine cannot create a window (nodrv_CreateWindow) after mscoree fix ----
-          dp() { echo "$*" | tee -a "$D"; }
-          dp "== driver probe =="
-          docker exec zdiag bash -c 'ls -la /tmp/.X11-unix/; ls -l /opt/wine-stable/lib/wine/i386-windows/winex11.drv /opt/wine-stable/lib/wine/i386-unix/winex11.so 2>&1; ldd /opt/wine-stable/lib/wine/i386-unix/winex11.so 2>&1 | grep -i "not found"; dpkg -l | grep -E "libx11-6|libxext6|libxrender1|libxrandr2|libxi6|libxcursor1|libxfixes3|libxxf86vm1" | awk "{print \$2,\$3,\$4}"; wine reg query "HKCU\\Software\\Wine\\Drivers" 2>&1' 2>&1 | tee -a "$D"
-          probe() { # name extra-env...
-            local name=$1; shift
-            docker exec -e DISPLAY=:0 "$@" -w /roms zdiag bash -c "WINEDEBUG=err+all,warn+module,warn+winediag,warn+loaddll timeout 60 wine \"\$Z1R_EXE\" > /tmp/probe-$name.log 2>&1; echo \"wine exit=\$?\" >> /tmp/probe-$name.log" &
-            local pid=$!
-            local found=0
-            for i in $(seq 1 25); do
-              docker exec zdiag xwininfo -display :0 -root -tree > out/probe-$name-xwininfo.txt 2>&1
-              if grep -qiE 'zelda|randomizer' out/probe-$name-xwininfo.txt; then found=1; dp "probe $name: WINDOW found after ~$((i*3))s"; grep -iE 'zelda|randomizer' out/probe-$name-xwininfo.txt | tee -a "$D"; break; fi
-              docker exec zdiag grep -q 'wine exit=' /tmp/probe-$name.log && break
-              sleep 3
-            done
-            [ $found = 1 ] && sleep 15
-            docker exec zdiag bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' && docker cp zdiag:/tmp/shot.png out/probe-$name-shot.png
-            docker cp zdiag:/tmp/probe-$name.log out/probe-$name-wine.log
-            docker exec zdiag bash -c "pkill -f ZeldaRandomizer; wineserver -k" >/dev/null 2>&1
-            wait $pid 2>/dev/null
-            dp "probe $name: found=$found ; $(docker exec zdiag grep 'wine exit=' /tmp/probe-$name.log)"
-            docker exec zdiag ls -la "$SD" 2>&1 | tee -a "$D"
-          }
-          probe default
-          docker exec zdiag bash -c 'wine reg add "HKCU\Software\Wine\Drivers" /v Graphics /d x11 /f' 2>&1 | tee -a "$D"
-          probe x11reg
-          docker exec zdiag bash -c 'wine reg delete "HKCU\Software\Wine\Drivers" /v Graphics /f' >/dev/null 2>&1
-          probe shmdummy -e XLIB_SKIP_ARGB_VISUALS=1
-          docker exec zdiag ls -la "$SD" > out/diag-settings-ls.txt 2>&1
-          docker exec zdiag ps aux > out/diag-ps.txt 2>&1
-          for f in xvfb x11vnc novnc openbox; do docker cp zdiag:/tmp/$f.log out/diag-$f.log 2>/dev/null; done
-          docker rm -f zdiag >/dev/null 2>&1
-
-      - name: Entrypoint-path check (hypothesis - winepath starts wineserver before X) + persistence
-        if: always()
-        run: |
-          set +e
-          mkdir -p out roms; sudo chown 1000:1000 roms
-          SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
-          E=out/ep.txt; : > "$E"
-          ep() { echo "$*" | tee -a "$E"; }
-          docker volume rm -f z1r-ep >/dev/null 2>&1; docker volume create z1r-ep >/dev/null
-          launch() { # name extra-docker-args... ; command override kills any pre-started wineserver, then execs wine like the entrypoint
-            local n=$1; shift
-            docker rm -f zep >/dev/null 2>&1
-            docker run -d --name zep -e WINEDEBUG=err+all "$@" -p 127.0.0.1:6080:6080 -v z1r-ep:"$SD" -v "$PWD/roms":/roms z1r:ci \
-              bash -c 'wineserver -k; wineserver -w; cd /roms; exec wine "$Z1R_EXE"'
-            for i in $(seq 1 60); do curl -fsS http://127.0.0.1:6080/vnc.html -o /dev/null && { ep "[$n] noVNC answered ~${i}s"; break; }; sleep 1; done
-            docker exec -u root zep bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/ep-apt-$n.log 2>&1
-            local found=0
-            for i in $(seq 1 40); do
-              docker exec zep xwininfo -display :0 -root -tree > out/ep-xwininfo-$n.txt 2>&1
-              if grep -qiE 'Zelda Randomizer' out/ep-xwininfo-$n.txt; then found=1; ep "[$n] WINDOW after ~$((i*3))s:"; grep -E 'Zelda Randomizer' out/ep-xwininfo-$n.txt | tee -a "$E"; break; fi
-              [ "$(docker inspect -f '{{.State.Running}}' zep)" != true ] && { ep "[$n] container exited"; break; }
-              sleep 3
-            done
-            [ $found = 1 ] && sleep 15
-            docker exec zep bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' && docker cp zep:/tmp/shot.png out/ep-shot-$n.png
-            docker inspect -f "[$n] state={{.State.Status}} exit={{.State.ExitCode}}" zep | tee -a "$E"
-            docker logs zep > out/ep-docker-logs-$n.txt 2>&1
-            ep "[$n] found=$found"
-          }
-          launch ep1
-          docker exec zep ls -la "$SD" 2>&1 | tee -a "$E"
-          docker exec zep bash -c "echo lens-ep-marker > '$SD/lens-marker.txt'"
-          # close the app window gracefully, see whether settings get written
-          docker exec zep bash -c 'DISPLAY=:0 xdotool search --name "Zelda Randomizer" | while read w; do xdotool windowclose $w; done' 2>&1 | tee -a "$E"
-          sleep 8
-          ep "[ep1] settings dir after window close:"; docker exec zep ls -laR "$SD" 2>&1 | tee -a "$E"
-          docker exec zep bash -c "find '$SD' -type f -exec sh -c 'echo == \$1; cat \"\$1\" | head -40' _ {} \;" > out/ep-settings-contents-ep1.txt 2>&1
-          docker stop -t 20 zep >/dev/null; docker logs zep > out/ep-docker-logs-ep1-final.txt 2>&1; docker rm -f zep >/dev/null
-          ep "volume after ep1:"; docker run --rm -u root -v z1r-ep:/v --entrypoint ls z1r:ci -laR /v 2>&1 | tee -a "$E"
-          launch ep2
-          ep "[ep2] settings dir at start of second container:"; docker exec zep ls -laR "$SD" 2>&1 | tee -a "$E"
-          docker exec zep bash -c "find '$SD' -type f -exec sh -c 'echo == \$1; cat \"\$1\" | head -40' _ {} \;" > out/ep-settings-contents-ep2.txt 2>&1
-          docker rm -f zep >/dev/null
+          rec "SUMMARY novnc1=$N1 novnc2=$N2 window_run1=$W1 window_run2=$W2 persist=$P (0=ok; window 0=found)"
+          [ "$N1" = 1 ] && [ "$N2" = 1 ] && [ "$W1" = 0 ] && [ "$W2" = 0 ] && [ "$P" = 0 ]
       - name: Collect leftovers
         if: always()
         run: |
