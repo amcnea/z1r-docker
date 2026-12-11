@@ -28,121 +28,144 @@ jobs:
           push: false
           load: true
           tags: z1r:ci
-      - name: Runtime GUI + persistence test (real entrypoint)
+      - name: Runtime GUI + Generate-writes-settings + persistence test (real entrypoint)
         run: |
           set +e
           mkdir -p out roms
-          sudo chown 1000:1000 roms
-          RES=out/results.txt
-          : > "$RES"
+          # Dummy iNES file made on the runner only (never committed, never uploaded): 16B header + 16K PRG + 8K CHR, zero padded.
+          printf '\x4e\x45\x53\x1a\x01\x01\x00\x00' > roms/dummy.nes
+          truncate -s $((16 + 16384 + 8192)) roms/dummy.nes
+          sudo chown -R 1000:1000 roms
+          RES=out/results.txt; : > "$RES"
           rec() { echo "$*" | tee -a "$RES"; }
           SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
+          rec "dummy rom size: $(stat -c %s roms/dummy.nes) bytes"
 
           start() {
             docker rm -f z1r >/dev/null 2>&1
-            # real entrypoint: no command after the image name
             docker run -d --name z1r -e WINEDEBUG=err+all -p 127.0.0.1:6080:6080 \
               -v z1r-settings:"$SD" -v "$PWD/roms":/roms z1r:ci
           }
+          dx() { docker exec -e DISPLAY=:0 z1r "$@"; }
           wait_novnc() {
             for i in $(seq 1 60); do
-              if curl -fsS http://127.0.0.1:6080/vnc.html -o out/vnc-$1.html; then
-                rec "[$1] noVNC /vnc.html answered after ~${i}s (HTTP 200)"; return 0
-              fi; sleep 1
-            done
-            rec "[$1] FAIL noVNC did not answer within 60s"; return 1
-          }
-          running() { [ "$(docker inspect -f '{{.State.Running}}' z1r 2>/dev/null)" = true ]; }
-          tools() {
-            docker exec -u root z1r bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/apt-$1.log 2>&1
-            rec "[$1] test tools install exit=$?"
+              curl -fsS http://127.0.0.1:6080/vnc.html -o out/vnc-$1.html && { rec "[$1] noVNC /vnc.html answered after ~${i}s (HTTP 200)"; return 0; }
+              sleep 1
+            done; rec "[$1] FAIL noVNC did not answer within 60s"; return 1
           }
           find_window() {
             for i in $(seq 1 90); do
               docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-$1.txt 2>&1
               if grep -qE 'Zelda Randomizer' out/xwininfo-$1.txt; then
-                rec "[$1] window found after ~$((i*2))s:"
-                grep -E 'Zelda Randomizer' out/xwininfo-$1.txt | tee -a "$RES"
-                return 0
+                rec "[$1] window found after ~$((i*2))s:"; grep -E 'Zelda Randomizer' out/xwininfo-$1.txt | tee -a "$RES"; return 0
               fi
-              if ! running; then rec "[$1] container exited while waiting for window"; docker exec z1r true 2>/dev/null; return 1; fi
+              [ "$(docker inspect -f '{{.State.Running}}' z1r)" = true ] || { rec "[$1] container exited while waiting"; return 1; }
               sleep 2
-            done
-            rec "[$1] FAIL no Z1R window within 180s"; return 1
+            done; rec "[$1] FAIL no window in 180s"; return 1
           }
-          shot() {
-            docker exec z1r bash -c 'DISPLAY=:0 import -window root /tmp/shot.png'
-            docker cp z1r:/tmp/shot.png out/shot-$1.png
-            rec "[$1] screenshot exit=$?"
+          snap() { # label : screenshot + xwininfo + visible named windows
+            dx import -window root /tmp/s.png && docker cp z1r:/tmp/s.png out/shot-$1.png
+            dx xwininfo -root -tree > out/xwininfo-$1.txt 2>&1
+            dx bash -c 'for w in $(xdotool search --onlyvisible --name "."); do echo "$w $(xdotool getwindowname $w)"; done' > out/windows-$1.txt 2>&1
+            rec "[$1] visible named windows: $(tr '\n' '|' < out/windows-$1.txt)"
           }
-          state() {
-            docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' z1r > out/state-$1.txt 2>&1
-            rec "[$1] container state: $(cat out/state-$1.txt)"
+          lsdir() { docker exec z1r ls -laR "$SD" > out/settings-ls-$1.txt 2>&1; rec "[$1] settings dir:"; tee -a "$RES" < out/settings-ls-$1.txt; }
+          search() { # label : what changed since stamp
+            docker exec z1r bash -c "
+              echo '--- iname *randomizer* newer than stamp (under /home/z1r, /roms, /tmp)'; find /home/z1r /roms /tmp -iname '*randomizer*' -newer /tmp/stamp ! -path '*/.wine/drive_c/Program Files/*' 2>/dev/null
+              echo '--- iname randomizerSettings* anywhere'; find / -xdev -iname 'randomizerSettings*' 2>/dev/null
+              echo '--- files newer than stamp under drive_c (excl. Program Files, windows/Microsoft.NET, assembly)'; find /home/z1r/.wine/drive_c -newer /tmp/stamp -type f ! -path '*/Program Files/*' ! -path '*/windows/Microsoft.NET/*' ! -path '*/windows/assembly/*' ! -path '*/windows/winsxs/*' 2>/dev/null | head -80
+              echo '--- registry files newer than stamp'; find /home/z1r/.wine -maxdepth 1 -name '*.reg' -newer /tmp/stamp
+              echo '--- /roms listing'; ls -la /roms
+              echo '--- grep -il zelda|randomizer in user.reg'; grep -ni 'randomizer' /home/z1r/.wine/user.reg | head -20
+              echo '--- user.reg diff vs. pre-action copy'; diff /tmp/user.reg.before /home/z1r/.wine/user.reg | head -40
+            " > out/search-$1.txt 2>&1
+            rec "[$1] search results:"; tee -a "$RES" < out/search-$1.txt
           }
-          lsdir() { # label
-            docker exec z1r ls -laR "$SD" > "out/settings-ls-$1.txt" 2>&1
-            rec "[$1] settings dir:"; cat "out/settings-ls-$1.txt" | tee -a "$RES"
-            docker exec z1r bash -c "find '$SD' -type f -exec sh -c 'echo == \$1; head -c 4000 \"\$1\"; echo' _ {} \;" > "out/settings-contents-$1.txt" 2>&1
+          has_settings() { docker exec z1r bash -c "ls '$SD'/randomizerSettings* >/dev/null 2>&1"; }
+          dismiss() { # press Enter on any unexpected visible dialog; log it
+            dx bash -c 'for w in $(xdotool search --onlyvisible --name "."); do n=$(xdotool getwindowname $w); case "$n" in "Zelda Randomizer 3.6.6"|"Default IME"|*BroadcastEventWindow*|Openbox|"") ;; *) echo "dialog? $w [$n]";; esac; done' > out/dialogs-$1.txt 2>&1
+            rec "[$1] unexpected windows: $(tr '\n' '|' < out/dialogs-$1.txt)"
           }
 
-          docker volume rm -f z1r-settings >/dev/null 2>&1
-          docker volume create z1r-settings >/dev/null
+          docker volume rm -f z1r-settings >/dev/null 2>&1; docker volume create z1r-settings >/dev/null
 
-          # ---------- container 1 ----------
+          # ================= container 1 =================
           start; rec "run1 start exit=$? (real entrypoint)"
-          N1=1; wait_novnc run1 || N1=0
-          tools run1
-          find_window run1; W1=$?
-          sleep 15
-          docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-run1.txt 2>&1
-          shot run1
-          docker exec z1r pgrep -a -f ZeldaRandomizer > out/proc-run1.txt 2>&1
-          lsdir run1-before-close
-          # graceful close of the app window
-          docker exec z1r bash -c 'export DISPLAY=:0; for w in $(xdotool search --name "Zelda Randomizer"); do echo "closing $w"; xdotool windowclose "$w"; done' > out/close-run1.txt 2>&1
-          rec "[run1] close attempt: $(tr '\n' ' ' < out/close-run1.txt)"
-          for i in $(seq 1 20); do
-            docker exec z1r pgrep -f ZeldaRandomizer >/dev/null 2>&1 || { rec "[run1] Z1R process exited ~${i}s after close"; break; }
-            running || { rec "[run1] container exited ~${i}s after close"; break; }
-            sleep 1
-          done
-          if docker exec z1r pgrep -f ZeldaRandomizer >/dev/null 2>&1; then rec "[run1] Z1R still running 20s after close; docker stop will follow"; fi
-          lsdir run1-after-close
-          docker stop -t 20 z1r >/dev/null; rec "run1 docker stop done"
-          state run1
-          docker logs z1r > out/docker-logs-run1.txt 2>&1
-          docker rm -f z1r >/dev/null
-          docker run --rm -u root -v z1r-settings:/v --entrypoint ls z1r:ci -laR /v > out/volume-after-run1.txt 2>&1
-          rec "volume after run1:"; cat out/volume-after-run1.txt | tee -a "$RES"
-          docker run --rm -u root -v z1r-settings:/v --entrypoint bash z1r:ci -c "find /v -type f -exec sh -c 'echo == \$1; head -c 4000 \"\$1\"; echo' _ {} \;" > out/volume-after-run1-contents.txt 2>&1
+          wait_novnc c1; N1=$?
+          docker exec -u root z1r bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool wmctrl imagemagick' >out/apt-c1.log 2>&1
+          rec "[c1] test tools install exit=$?"
+          find_window c1; W1=$?
+          sleep 10
+          snap c1-01-initial
+          docker exec z1r bash -c 'touch /tmp/stamp; cp /home/z1r/.wine/user.reg /tmp/user.reg.before'
+          lsdir c1-initial
 
-          # ---------- container 2: same volume ----------
-          start; rec "run2 start exit=$? (real entrypoint, same volume)"
-          N2=1; wait_novnc run2 || N2=0
-          lsdir run2-at-start
-          if docker exec z1r test -f "$SD/randomizerSettingsBeta36.txt"; then
-            rec "[run2] PERSIST OK: randomizerSettingsBeta36.txt present at start"; P=0
-          elif [ "$(docker exec z1r bash -c "find '$SD' -type f | wc -l")" -gt 0 ]; then
-            rec "[run2] randomizerSettingsBeta36.txt absent, but other files present (see listing)"; P=1
-          else
-            rec "[run2] PERSIST: no settings file present at start"; P=1
+          # --- attempt A: type the Wine path of the dummy ROM into the ROM field, Tab, Generate ---
+          MAIN=$(docker exec -e DISPLAY=:0 z1r xdotool search --name '^Zelda Randomizer 3.6.6$' | head -1)
+          rec "[c1] main window id: $MAIN"
+          dx xdotool mousemove 168 70 click 1; sleep 1
+          dx xdotool key ctrl+a; dx xdotool type --delay 60 'Z:\roms\dummy.nes'; sleep 1
+          dx xdotool key Tab; sleep 2
+          snap c1-02-rom-typed
+          dx xdotool mousemove 197 498 click 1; sleep 4
+          snap c1-03-after-generate-4s
+          dismiss c1-A
+          sleep 8
+          snap c1-04-after-generate-12s
+          lsdir c1-after-A; search c1-after-A
+          if ! has_settings; then
+            # --- attempt B: Choose... file dialog ---
+            rec "[c1] settings file absent after attempt A; trying Choose... dialog"
+            dx xdotool mousemove 267 46 click 1; sleep 4
+            snap c1-05-choose-dialog
+            dx xdotool type --delay 60 'Z:\roms\dummy.nes'; sleep 1; dx xdotool key Return; sleep 4
+            snap c1-06-after-choose
+            dx xdotool mousemove 197 498 click 1; sleep 5
+            snap c1-07-after-generate-B
+            dismiss c1-B
+            sleep 8
+            snap c1-08-after-generate-B-13s
+            lsdir c1-after-B; search c1-after-B
           fi
-          tools run2
-          find_window run2; W2=$?
-          sleep 15
-          docker exec z1r xwininfo -display :0 -root -tree > out/xwininfo-run2.txt 2>&1
-          shot run2
-          # close gracefully too, to see if run2 rewrites settings
-          docker exec z1r bash -c 'export DISPLAY=:0; for w in $(xdotool search --name "Zelda Randomizer"); do xdotool windowclose "$w"; done' > out/close-run2.txt 2>&1
-          for i in $(seq 1 20); do docker exec z1r pgrep -f ZeldaRandomizer >/dev/null 2>&1 || break; running || break; sleep 1; done
-          lsdir run2-after-close
-          docker stop -t 20 z1r >/dev/null
-          state run2
-          docker logs z1r > out/docker-logs-run2.txt 2>&1
+          # attempt C: try /roms/dummy.nes (unix style, as Barrel suggested) if still absent
+          if ! has_settings; then
+            rec "[c1] still absent; trying unix-style /roms/dummy.nes in ROM field"
+            dx xdotool mousemove 168 70 click 1; sleep 1
+            dx xdotool key ctrl+a; dx xdotool type --delay 60 '/roms/dummy.nes'; dx xdotool key Tab; sleep 2
+            dx xdotool mousemove 197 498 click 1; sleep 6
+            snap c1-09-after-generate-C
+            dismiss c1-C
+            lsdir c1-after-C; search c1-after-C
+          fi
+          if has_settings; then SET=0; rec "[c1] SETTINGS FILE WRITTEN"; else SET=1; rec "[c1] settings file NOT written"; fi
+          docker exec z1r bash -c "for f in '$SD'/*; do echo == \$f; head -c 3000 \"\$f\"; echo; done" > out/settings-contents-c1.txt 2>&1
+          docker exec z1r ps aux > out/ps-c1.txt 2>&1
+          snap c1-10-final
+          docker stop -t 30 z1r >/dev/null; rec "c1 docker stop done"
+          docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}}' z1r | tee -a "$RES"
+          docker logs z1r > out/docker-logs-c1.txt 2>&1
           docker rm -f z1r >/dev/null
+          docker run --rm -u root -v z1r-settings:/v --entrypoint ls z1r:ci -laR /v > out/volume-after-c1.txt 2>&1
+          rec "volume after c1 (post-exit):"; tee -a "$RES" < out/volume-after-c1.txt
 
-          rec "SUMMARY novnc1=$N1 novnc2=$N2 window_run1=$W1 window_run2=$W2 persist=$P (0=ok; window 0=found)"
-          [ "$N1" = 1 ] && [ "$N2" = 1 ] && [ "$W1" = 0 ] && [ "$W2" = 0 ] && [ "$P" = 0 ]
+          # ================= container 2 (same volume) =================
+          start; rec "run2 start exit=$? (real entrypoint, same volume)"
+          wait_novnc c2; N2=$?
+          lsdir c2-at-start
+          docker exec z1r bash -c "for f in '$SD'/*; do echo == \$f; head -c 3000 \"\$f\"; echo; done" > out/settings-contents-c2.txt 2>&1
+          if has_settings; then P=0; rec "[c2] PERSIST OK: randomizerSettings* present at start"; else P=1; rec "[c2] PERSIST: no randomizerSettings* at start"; fi
+          docker exec -u root z1r bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/apt-c2.log 2>&1
+          find_window c2; W2=$?
+          sleep 10
+          snap c2-01-window
+          docker stop -t 30 z1r >/dev/null
+          docker logs z1r > out/docker-logs-c2.txt 2>&1
+          docker rm -f z1r >/dev/null
+          rm -f roms/dummy.nes
+
+          rec "SUMMARY novnc1=$N1 novnc2=$N2 window_c1=$W1 window_c2=$W2 settings_written=$SET persist=$P (0=ok)"
+          [ "$N1" = 0 ] && [ "$N2" = 0 ] && [ "$W1" = 0 ] && [ "$W2" = 0 ] && [ "$SET" = 0 ] && [ "$P" = 0 ]
       - name: Collect leftovers
         if: always()
         run: |
