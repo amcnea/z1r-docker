@@ -76,6 +76,9 @@ Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> in your br
   `127.0.0.1:` bind: noVNC has no password unless you pass
   `-e VNC_PASSWORD=...`. Change the screen size with
   `-e SCREEN_GEOMETRY=1600x900x24`. The image runs `tini` as PID 1, so no `--init` is needed.
+- **Crashes:** if Z1R hits an unhandled error, Wine shows a "Program Error" /
+  Wine Debugger window on the noVNC screen. Close it, then restart the
+  container. A bad or non-NES file is the usual cause.
 - **Raw VNC (optional):** add `-e VNC_EXPOSE=1 -e VNC_PASSWORD=... -p 127.0.0.1:5900:5900` (it refuses to start without a password) and
   point a desktop VNC viewer at `localhost:5900`.
 - **Host X display instead:** `-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix`
