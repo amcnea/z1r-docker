@@ -103,6 +103,33 @@ your host UID is different, set `Z1R_UID=$(id -u)` in `.env` and rebuild, or
 the settings folder isn't writable. The Dropbox host is blocked, the same as in
 the plain `docker run` example.
 
+Everyday commands (run from the repo folder):
+
+```sh
+docker compose up -d --build   # build if needed and start in the background
+docker compose logs -f         # follow the container's output
+docker compose stop            # stop; `docker compose start` resumes it
+docker compose down            # stop and remove the container (your roms/settings stay)
+docker compose up -d --build --force-recreate   # rebuild after changing .env or pulling updates
+```
+
+### Using a newer randomizer version
+
+By default the image builds the pinned 3.6.6 installer. To build a different
+version, set both of these in `.env` and rebuild:
+
+```sh
+Z1R_URL=https://...direct download link to the new installer...
+Z1R_SHA256=...checksum of that file...
+```
+
+Get the checksum by downloading the installer once and running
+`sha256sum <file>`. For Dropbox links, make sure the URL ends in `raw=1` so it
+downloads the file instead of the preview page. Set both together: the build
+stops if the file doesn't match the checksum. Leave them unset to go back to
+3.6.6. A new version may save its settings under a different file name, so
+earlier settings might not carry over.
+
 ## Troubleshooting
 
 **Works only with `--privileged` (older hosts such as Ubuntu 20.04).** The
