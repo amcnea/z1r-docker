@@ -1,0 +1,22 @@
+# Copy .env.example to .env, edit it, then: docker compose up --build
+services:
+  z1r:
+    image: z1r
+    build:
+      context: .
+      # Bare names: passed only when set in .env / the shell, so the
+      # Dockerfile's pinned 3.6.6 defaults apply otherwise.
+      args:
+        - Z1R_URL
+        - Z1R_SHA256
+        - Z1R_UID
+    ports:
+      - "127.0.0.1:${NOVNC_PORT:-6080}:6080"
+    volumes:
+      - "${Z1R_ROM_DIR:-./roms}:/roms"
+      - "${Z1R_SETTINGS_DIR:-./settings}:/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33"
+    environment:
+      - VNC_PASSWORD
+    # Keep WinSparkle update checks blocked.
+    extra_hosts:
+      - "www.dropbox.com:0.0.0.0"

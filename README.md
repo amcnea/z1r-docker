@@ -86,6 +86,23 @@ Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> in your br
 - **Shell:** `docker run --rm -it z1r bash` runs a command instead of the app
   (the noVNC display still starts first).
 
+## Run with Docker Compose
+
+```sh
+cp .env.example .env          # edit paths/ports if you like
+mkdir -p roms settings        # create them yourself so Docker doesn't make them root-owned
+docker compose up --build
+```
+
+Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> (or your
+`NOVNC_PORT`). Put your own ROM in `roms/`; it shows up as `Z:\roms\` in the app.
+
+The host folders must be writable by UID 1000, the `z1r` user in the image. If
+your host UID is different, set `Z1R_UID=$(id -u)` in `.env` and rebuild, or
+`sudo chown 1000:1000 roms settings`. The container stops with a clear error if
+the settings folder isn't writable. The Dropbox host is blocked, the same as in
+the plain `docker run` example.
+
 ## Auto-update (WinSparkle) is disabled
 
 The app calls `win_sparkle_set_app_details("FCoughlin", "Zelda Randomizer", …)`,
