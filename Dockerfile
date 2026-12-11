@@ -120,9 +120,5 @@ COPY --chown=root:root --chmod=0755 scripts/entrypoint.sh /usr/local/bin/entrypo
 ENV Z1R_EXE="C:\\Program Files\\Zelda Randomizer\\ZeldaRandomizer.exe"
 
 VOLUME ["/roms"]
-# Entrypoint starts as root only to remap z1r to PUID/PGID and chown the two
-# mounts, then drops to z1r with setpriv before Wine or the display start.
-# hadolint ignore=DL3002
-USER root
 # tini is PID 1: it reaps the Xvfb/x11vnc/websockify children and forwards signals.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

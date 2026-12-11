@@ -97,12 +97,11 @@ docker compose up --build
 Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> (or your
 `NOVNC_PORT`). Put your own ROM in `roms/`; it shows up as `Z:\roms\` in the app.
 
-Set `PUID`/`PGID` in `.env` to your host user (`id -u`, `id -g`). The
-container starts as root only long enough to remap the `z1r` user to those IDs
-and take ownership of the two mounted folders, then drops to `z1r` before Wine
-starts. A non-default `PUID` costs a one-time `chown` of the Wine prefix
-(tens of seconds) each time a new container is created. The Dropbox host is
-blocked, the same as in the plain `docker run` example.
+The host folders must be writable by UID 1000, the `z1r` user in the image. If
+your host UID is different, set `Z1R_UID=$(id -u)` in `.env` and rebuild, or
+`sudo chown 1000:1000 roms settings`. The container stops with a clear error if
+the settings folder isn't writable. The Dropbox host is blocked, the same as in
+the plain `docker run` example.
 
 ## Auto-update (WinSparkle) is disabled
 

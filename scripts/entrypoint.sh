@@ -5,45 +5,17 @@ set -euo pipefail
 : "${WINEPREFIX:=/home/z1r/.wine}"
 : "${Z1R_EXE:=C:\\Program Files\\Zelda Randomizer\\ZeldaRandomizer.exe}"
 export WINEPREFIX
-settings_dir="${WINEPREFIX}/drive_c/ProgramData/zeldaRandomizer33"
-
-# ---- Root phase: remap z1r to PUID/PGID, fix mount ownership, drop privs ----
-# The container starts as root only for this block; Wine, the display stack
-# and the app always run as z1r (re-exec below via setpriv).
-if [[ "$(id -u)" -eq 0 ]]; then
-  PUID="${PUID:-$(id -u z1r)}"
-  PGID="${PGID:-$(id -g z1r)}"
-  if [[ "$(id -g z1r)" != "${PGID}" ]]; then
-    groupmod -o -g "${PGID}" z1r
-  fi
-  if [[ "$(id -u z1r)" != "${PUID}" ]]; then
-    usermod -o -u "${PUID}" -g "${PGID}" z1r
-  fi
-  # Wine refuses a prefix it doesn't own. The recursive chown is slow (.NET),
-  # so only do it when the owner actually changed.
-  if [[ "$(stat -c %u:%g /home/z1r)" != "${PUID}:${PGID}" \
-        || "$(stat -c %u:%g "${WINEPREFIX}")" != "${PUID}:${PGID}" ]]; then
-    echo "Remapping z1r to ${PUID}:${PGID} (one-time chown of the Wine prefix)..." >&2
-    chown -R "${PUID}:${PGID}" /home/z1r
-  fi
-  # The two mounts: settings recursively (small), /roms top level only so we
-  # don't rewrite ownership of the user's ROM files.
-  mkdir -p "${settings_dir}" /roms
-  chown -R "${PUID}:${PGID}" "${settings_dir}"
-  chown "${PUID}:${PGID}" /roms
-  exec setpriv --reuid="${PUID}" --regid="${PGID}" --init-groups \
-    env HOME=/home/z1r USER=z1r "$0" "$@"
-fi
 
 # Settings dir must exist and be writable (may be a fresh volume).
 # Plain path on purpose: calling wine/winepath here would start a wineserver
 # with no DISPLAY, and Z1R then fails with nodrv_CreateWindow (exit 6).
+settings_dir="${WINEPREFIX}/drive_c/ProgramData/zeldaRandomizer33"
 mkdir -p "${settings_dir}"
 if [[ ! -w "${settings_dir}" ]]; then
   echo "ERROR: ${settings_dir} is not writable by uid $(id -u)." >&2
   echo "       Make the host settings folder writable by that uid, e.g." >&2
-  echo "       Run the container as root (the default) so the entrypoint can fix it," >&2
-  echo "       or: sudo chown $(id -u):$(id -g) <host settings dir>." >&2
+  echo "       sudo chown $(id -u):$(id -g) <host settings dir>, or rebuild with" >&2
+  echo "       --build-arg Z1R_UID=\$(id -u) (Z1R_UID in .env for Compose)." >&2
   exit 1
 fi
 

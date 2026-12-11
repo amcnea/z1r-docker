@@ -9,6 +9,7 @@ services:
       args:
         - Z1R_URL
         - Z1R_SHA256
+        - Z1R_UID
     ports:
       - "127.0.0.1:${NOVNC_PORT:-6080}:6080"
     volumes:
@@ -16,8 +17,6 @@ services:
       - "${Z1R_SETTINGS_DIR:-./settings}:/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33"
     environment:
       - VNC_PASSWORD
-      - PUID=${PUID:-1000}
-      - PGID=${PGID:-1000}
     # Keep WinSparkle update checks blocked.
     extra_hosts:
       - "www.dropbox.com:0.0.0.0"
