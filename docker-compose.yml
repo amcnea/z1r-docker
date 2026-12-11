@@ -17,6 +17,10 @@ services:
       - "${Z1R_SETTINGS_DIR:-./settings}:/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33"
     environment:
       - VNC_PASSWORD
+    # Old Docker (<= 20.10.9, e.g. Ubuntu 20.04) only: see README Troubleshooting.
+    # Upgrade Docker first; use this narrower fallback, never privileged: true.
+    # security_opt:
+    #   - seccomp=unconfined
     # Keep WinSparkle update checks blocked.
     extra_hosts:
       - "www.dropbox.com:0.0.0.0"
