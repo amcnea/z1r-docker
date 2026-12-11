@@ -183,6 +183,50 @@ jobs:
           docker exec zdiag ps aux > out/diag-ps.txt 2>&1
           for f in xvfb x11vnc novnc openbox; do docker cp zdiag:/tmp/$f.log out/diag-$f.log 2>/dev/null; done
           docker rm -f zdiag >/dev/null 2>&1
+
+      - name: Entrypoint-path check (hypothesis - winepath starts wineserver before X) + persistence
+        if: always()
+        run: |
+          set +e
+          mkdir -p out roms; sudo chown 1000:1000 roms
+          SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
+          E=out/ep.txt; : > "$E"
+          ep() { echo "$*" | tee -a "$E"; }
+          docker volume rm -f z1r-ep >/dev/null 2>&1; docker volume create z1r-ep >/dev/null
+          launch() { # name extra-docker-args... ; command override kills any pre-started wineserver, then execs wine like the entrypoint
+            local n=$1; shift
+            docker rm -f zep >/dev/null 2>&1
+            docker run -d --name zep -e WINEDEBUG=err+all "$@" -p 127.0.0.1:6080:6080 -v z1r-ep:"$SD" -v "$PWD/roms":/roms z1r:ci \
+              bash -c 'wineserver -k; wineserver -w; cd /roms; exec wine "$Z1R_EXE"'
+            for i in $(seq 1 60); do curl -fsS http://127.0.0.1:6080/vnc.html -o /dev/null && { ep "[$n] noVNC answered ~${i}s"; break; }; sleep 1; done
+            docker exec -u root zep bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/ep-apt-$n.log 2>&1
+            local found=0
+            for i in $(seq 1 40); do
+              docker exec zep xwininfo -display :0 -root -tree > out/ep-xwininfo-$n.txt 2>&1
+              if grep -qiE 'Zelda Randomizer' out/ep-xwininfo-$n.txt; then found=1; ep "[$n] WINDOW after ~$((i*3))s:"; grep -E 'Zelda Randomizer' out/ep-xwininfo-$n.txt | tee -a "$E"; break; fi
+              [ "$(docker inspect -f '{{.State.Running}}' zep)" != true ] && { ep "[$n] container exited"; break; }
+              sleep 3
+            done
+            [ $found = 1 ] && sleep 15
+            docker exec zep bash -c 'DISPLAY=:0 import -window root /tmp/shot.png' && docker cp zep:/tmp/shot.png out/ep-shot-$n.png
+            docker inspect -f "[$n] state={{.State.Status}} exit={{.State.ExitCode}}" zep | tee -a "$E"
+            docker logs zep > out/ep-docker-logs-$n.txt 2>&1
+            ep "[$n] found=$found"
+          }
+          launch ep1
+          docker exec zep ls -la "$SD" 2>&1 | tee -a "$E"
+          docker exec zep bash -c "echo lens-ep-marker > '$SD/lens-marker.txt'"
+          # close the app window gracefully, see whether settings get written
+          docker exec zep bash -c 'DISPLAY=:0 xdotool search --name "Zelda Randomizer" | while read w; do xdotool windowclose $w; done' 2>&1 | tee -a "$E"
+          sleep 8
+          ep "[ep1] settings dir after window close:"; docker exec zep ls -laR "$SD" 2>&1 | tee -a "$E"
+          docker exec zep bash -c "find '$SD' -type f -exec sh -c 'echo == \$1; cat \"\$1\" | head -40' _ {} \;" > out/ep-settings-contents-ep1.txt 2>&1
+          docker stop -t 20 zep >/dev/null; docker logs zep > out/ep-docker-logs-ep1-final.txt 2>&1; docker rm -f zep >/dev/null
+          ep "volume after ep1:"; docker run --rm -u root -v z1r-ep:/v --entrypoint ls z1r:ci -laR /v 2>&1 | tee -a "$E"
+          launch ep2
+          ep "[ep2] settings dir at start of second container:"; docker exec zep ls -laR "$SD" 2>&1 | tee -a "$E"
+          docker exec zep bash -c "find '$SD' -type f -exec sh -c 'echo == \$1; cat \"\$1\" | head -40' _ {} \;" > out/ep-settings-contents-ep2.txt 2>&1
+          docker rm -f zep >/dev/null
       - name: Collect leftovers
         if: always()
         run: |
