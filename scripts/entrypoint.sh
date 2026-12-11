@@ -7,10 +7,10 @@ set -euo pipefail
 export WINEPREFIX
 
 # Settings dir must exist and be writable (may be a fresh volume).
-settings_dir="$(winepath -u 'C:\ProgramData\zeldaRandomizer33' 2>/dev/null || true)"
-if [[ -n "${settings_dir}" ]]; then
-  mkdir -p "${settings_dir}"
-fi
+# Plain path on purpose: calling wine/winepath here would start a wineserver
+# with no DISPLAY, and Z1R then fails with nodrv_CreateWindow (exit 6).
+settings_dir="${WINEPREFIX}/drive_c/ProgramData/zeldaRandomizer33"
+mkdir -p "${settings_dir}"
 
 if [[ ! -w /roms ]]; then
   echo "WARNING: /roms is not writable; Z1R writes the randomized ROM next to the input ROM." >&2
