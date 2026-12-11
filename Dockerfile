@@ -106,7 +106,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --chown=root:root --chmod=0755 scripts/start-display.sh /usr/local/bin/start-display.sh
 USER z1r
-ENV SCREEN_GEOMETRY=1280x800x24 \
+# Runtime: re-enable mscoree so the .NET 4.7.2 installed by winetricks loads.
+# The "mscoree,mshtml=" override above is only for wineboot (skips wine-mono/gecko).
+ENV WINEDLLOVERRIDES="mshtml=" \
+    SCREEN_GEOMETRY=1280x800x24 \
     NOVNC_PORT=6080 \
     VNC_PORT=5900
 EXPOSE 6080
