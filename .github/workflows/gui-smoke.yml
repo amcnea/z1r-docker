@@ -36,13 +36,10 @@ jobs:
           : > "$RES"
           rec() { echo "$*" | tee -a "$RES"; }
           SD='/home/z1r/.wine/drive_c/ProgramData/zeldaRandomizer33'
-          # Baseline (image default WINEDLLOVERRIDES="mscoree,mshtml=") exits 53: mscoree.dll not found.
-          # Proposed fix under test: only suppress gecko, let winetricks' native .NET mscoree load.
-          EXTRA_ENV='-e WINEDLLOVERRIDES=mshtml='
           rec "container env override under test: $EXTRA_ENV"
 
           start() {
-            docker run -d --name z1r $EXTRA_ENV -p 127.0.0.1:6080:6080 \
+            docker run -d --name z1r -e WINEDEBUG=err+all,+mscoree -p 127.0.0.1:6080:6080 \
               -v z1r-settings:"$SD" -v "$PWD/roms":/roms z1r:ci
           }
           wait_novnc() {
@@ -144,7 +141,7 @@ jobs:
           docker exec -u root zdiag bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends x11-utils xdotool imagemagick' >out/diag-apt.log 2>&1
           echo "diag: tools install exit=$?" | tee -a "$D"
           # launch the app by hand with wine errors visible
-          docker exec -d -e DISPLAY=:0 -e WINEDEBUG=err+all,fixme-all -w /roms zdiag bash -c 'wine "$Z1R_EXE" > /tmp/wine-app.log 2>&1; echo "wine exit=$?" >> /tmp/wine-app.log'
+          docker exec -d -e DISPLAY=:0 -e WINEDEBUG=err+all,+mscoree -w /roms zdiag bash -c 'wine "$Z1R_EXE" > /tmp/wine-app.log 2>&1; echo "wine exit=$?" >> /tmp/wine-app.log'
           for i in $(seq 1 60); do
             docker exec zdiag xwininfo -display :0 -root -tree > out/diag-xwininfo.txt 2>&1
             grep -qiE 'zelda|randomizer' out/diag-xwininfo.txt && { echo "diag: window found after ~$((i*3))s" | tee -a "$D"; grep -iE 'zelda|randomizer' out/diag-xwininfo.txt | tee -a "$D"; break; }
@@ -160,7 +157,7 @@ jobs:
           docker exec zdiag bash -c 'ls -la /tmp/.X11-unix/; ls -l /opt/wine-stable/lib/wine/i386-windows/winex11.drv /opt/wine-stable/lib/wine/i386-unix/winex11.so 2>&1; ldd /opt/wine-stable/lib/wine/i386-unix/winex11.so 2>&1 | grep -i "not found"; dpkg -l | grep -E "libx11-6|libxext6|libxrender1|libxrandr2|libxi6|libxcursor1|libxfixes3|libxxf86vm1" | awk "{print \$2,\$3,\$4}"; wine reg query "HKCU\\Software\\Wine\\Drivers" 2>&1' 2>&1 | tee -a "$D"
           probe() { # name extra-env...
             local name=$1; shift
-            docker exec -e DISPLAY=:0 -e WINEDLLOVERRIDES=mshtml= "$@" -w /roms zdiag bash -c "WINEDEBUG=err+all,warn+module,warn+winediag,warn+loaddll timeout 60 wine \"\$Z1R_EXE\" > /tmp/probe-$name.log 2>&1; echo \"wine exit=\$?\" >> /tmp/probe-$name.log" &
+            docker exec -e DISPLAY=:0 "$@" -w /roms zdiag bash -c "WINEDEBUG=err+all,warn+module,warn+winediag,warn+loaddll timeout 60 wine \"\$Z1R_EXE\" > /tmp/probe-$name.log 2>&1; echo \"wine exit=\$?\" >> /tmp/probe-$name.log" &
             local pid=$!
             local found=0
             for i in $(seq 1 25); do
