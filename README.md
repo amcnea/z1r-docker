@@ -86,6 +86,46 @@ Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> in your br
 - **Shell:** `docker run --rm -it z1r bash` runs a command instead of the app
   (the noVNC display still starts first).
 
+## Run with Docker Compose
+
+```sh
+cp .env.example .env          # edit paths/ports if you like
+mkdir -p roms settings        # create them yourself so Docker doesn't make them root-owned
+docker compose up --build
+```
+
+Then open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> (or your
+`NOVNC_PORT`). Put your own ROM in `roms/`; it shows up as `Z:\roms\` in the app.
+
+The host folders must be writable by UID 1000, the `z1r` user in the image. If
+your host UID is different, set `Z1R_UID=$(id -u)` in `.env` and rebuild, or
+`sudo chown 1000:1000 roms settings`. The container stops with a clear error if
+the settings folder isn't writable. The Dropbox host is blocked, the same as in
+the plain `docker run` example.
+
+## Troubleshooting
+
+**Works only with `--privileged` (older hosts such as Ubuntu 20.04).** The
+image is Debian trixie, whose glibc tries the `clone3` syscall first. Docker
+20.10.9 and older use a seccomp profile that answers `clone3` with EPERM
+instead of ENOSYS, so creating threads fails: `pthread_create failed:
+Operation not permitted`, "can't create thread", or Wine exiting right after
+start. This was fixed in Docker 20.10.10 ([moby#42681](https://github.com/moby/moby/pull/42681)).
+Ubuntu backported the fix to focal's `docker.io` as `20.10.7-0ubuntu5~20.04.1`.
+
+1. **Upgrade first.** Update Docker and the host's `libseccomp2`. Newer
+   syscalls such as `fchmodat2` need libseccomp 2.5.5 or later. Check your
+   versions with `docker version` and `dpkg -l libseccomp2`.
+2. **Fallback:** `--security-opt seccomp=unconfined` (or uncomment
+   `security_opt` in `docker-compose.yml`). This only turns off syscall
+   filtering. It's also a quick test: if it works with this flag, seccomp is
+   the cause.
+3. **Avoid `--privileged`.** It gives the container full access to host
+   devices and kernel capabilities, which this app never needs.
+
+`--security-opt` applies to `docker run` and Compose, not to `docker build`, so
+on an old engine the build itself can fail the same way. Upgrading is the real fix.
+
 ## Auto-update (WinSparkle) is disabled
 
 The app calls `win_sparkle_set_app_details("FCoughlin", "Zelda Randomizer", …)`,

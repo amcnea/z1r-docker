@@ -9,3 +9,4 @@ roms/
 *.msi
 # Local state
 settings/
+.env
