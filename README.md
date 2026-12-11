@@ -103,14 +103,42 @@ your host UID is different, set `Z1R_UID=$(id -u)` in `.env` and rebuild, or
 the settings folder isn't writable. The Dropbox host is blocked, the same as in
 the plain `docker run` example.
 
+Everyday commands (run from the repo folder):
+
+```sh
+docker compose up -d --build   # build if needed and start in the background
+docker compose logs -f         # follow the container's output
+docker compose stop            # stop; `docker compose start` resumes it
+docker compose down            # stop and remove the container (your roms/settings stay)
+docker compose up -d --build --force-recreate   # rebuild after changing .env or pulling updates
+```
+
+### Using a newer randomizer version
+
+By default the image builds the pinned 3.6.6 installer. To build a different
+version, set both of these in `.env` and rebuild:
+
+```sh
+Z1R_URL=https://...direct download link to the new installer...
+Z1R_SHA256=...checksum of that file...
+```
+
+Get the checksum by downloading the installer once and running
+`sha256sum <file>`. For Dropbox links, make sure the URL ends in `raw=1` so it
+downloads the file instead of the preview page. Set both together: the build
+stops if the file doesn't match the checksum. Leave them unset to go back to
+3.6.6. A new version may save its settings under a different file name, so
+earlier settings might not carry over.
+
 ## Troubleshooting
 
 **Works only with `--privileged` (older hosts such as Ubuntu 20.04).** The
 image is Debian trixie, whose glibc tries the `clone3` syscall first. Docker
 20.10.9 and older use a seccomp profile that answers `clone3` with EPERM
 instead of ENOSYS, so creating threads fails: `pthread_create failed:
-Operation not permitted`, "can't create thread", or Wine exiting right after
-start. This was fixed in Docker 20.10.10 ([moby#42681](https://github.com/moby/moby/pull/42681)).
+Operation not permitted`, "can't create thread", or, for this image, the
+container exiting 1 right after start with only `wine: could not exec
+wineserver` in `docker logs`. This was fixed in Docker 20.10.10 ([moby#42681](https://github.com/moby/moby/pull/42681)).
 Ubuntu backported the fix to focal's `docker.io` as `20.10.7-0ubuntu5~20.04.1`.
 
 1. **Upgrade first.** Update Docker and the host's `libseccomp2`. Newer
